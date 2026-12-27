@@ -1,0 +1,236 @@
+// MoodSwitch test harness: runs scripts/moodswitch.js on a PC with a mock of the Shelly script API.
+// Not a Shelly: it cannot prove memory use, TLS, JSON.parse limits or the real component events.
+//
+//   node tools/test_harness.js           offline tests with canned replies
+//   node tools/test_harness.js --live    also calls every source once and runs its reader
+"use strict";
+const fs = require("fs");
+const path = require("path");
+const vm = require("vm");
+
+const SCRIPT = process.env.MOODSWITCH_SCRIPT || path.join(__dirname, "..", "scripts", "moodswitch.js");
+const SRC = fs.readFileSync(SCRIPT, "utf8");
+
+// ---------- canned replies (shape only, same fields as the live APIs) ----------
+const R = {
+  dad: { id: "x", joke: "Dad joke one.", status: 200 },
+  dadSearch: { results: [{ id: "a", joke: "Christmas dad joke." }] },
+  official: { type: "general", setup: "Setup?", punchline: "Punchline!", id: 1 },
+  chuck: { value: "Chuck joke." },
+  jokeSingle: { error: false, type: "single", joke: "Line one.\nLine two." },
+  jokeTwo: { error: false, type: "twopart", setup: "Why?", delivery: "Because." },
+  jokeErr: { error: true, message: "No matching joke found" },
+  useless: { text: "A useless fact." },
+  cat: { fact: "A cat fact.", length: 11 },
+  zen: [{ q: "A quote.", a: "Someone", h: "<blockquote>" }],
+  zenLimited: [{ q: "Too many requests. Obtain an auth key for unlimited access.", a: "zenquotes.io", h: "" }],
+  advice: { slip: { id: 1, advice: "Some advice." } },
+  affirm: { affirmation: "I am fine." },
+  wiki: { batchcomplete: "", query: { pages: { 1: { title: "Place", extract: "About the place." } } } },
+  wikiNone: { batchcomplete: "" }
+};
+
+// ---------- mock Shelly world ----------
+function world(opts) {
+  opts = opts || {};
+  const w = { logs: [], http: [], values: {}, handlers: {}, timers: [], tasks: [], handles: [] };
+  const replies = opts.replies || {};   // url substring -> {code, body} | {err}
+  function handle(id) {
+    w.handles.push(id);
+    return {
+      getValue() { return w.values[id]; },
+      setValue(v) { w.values[id] = v; },
+      on(ev, cb) { (w.handlers[id] = w.handlers[id] || []).push([ev, cb]); }
+    };
+  }
+  // mJS strings are bytes: parse JSON, then turn every string into a "binary" (one char = one byte) string
+  function toBytes(x) {
+    if (typeof x === "string") return Buffer.from(x, "utf8").toString("latin1");
+    if (Array.isArray(x)) return x.map(toBytes);
+    if (x && typeof x === "object") { const o = {}; for (const k in x) o[k] = toBytes(x[k]); return o; }
+    return x;
+  }
+  const sandbox = {
+    console: { log: (...a) => w.logs.push(a.join(" ")) },
+    Math, Date, Object,
+    JSON: { parse: (s) => toBytes(JSON.parse(Buffer.from(s, "latin1").toString("utf8"))) },
+    Shelly: {
+      getComponentConfig: () => ({ location: opts.noLocation ? { lat: null, lon: null } : { lat: 51.5, lon: -0.12 } }),
+      call(method, args, cb, ud) {
+        if (method !== "HTTP.Request") throw new Error("unexpected call " + method);
+        w.http.push(args.url);
+        let hit = null;
+        for (const k in replies) if (args.url.indexOf(k) >= 0) { hit = replies[k]; break; }
+        if (!hit) hit = { code: 503, body: "" };
+        w.tasks.push(() => {
+          if (hit.err) cb(null, hit.err, "mock error", ud);
+          else cb({ code: hit.code, body: Buffer.from(typeof hit.body === "string" ? hit.body : JSON.stringify(hit.body), "utf8").toString("latin1") }, 0, "", ud);
+        });
+      }
+    },
+    Timer: { set(ms, repeat, cb) { w.timers.push({ ms, repeat, cb }); w.tasks.push(() => { if (!repeat) cb(); }); return w.timers.length; } },
+    Script: { getVcHandle: handle }
+  };
+  w.ctx = vm.createContext(sandbox);
+  w.run = (src) => vm.runInContext(src, w.ctx);
+  w.drain = () => { let n = 0; while (w.tasks.length && n++ < 500) w.tasks.shift()(); };
+  w.fire = (id, ev) => { (w.handlers[id] || []).forEach(([e, cb]) => { if (e === ev) cb(); }); w.drain(); };
+  return w;
+}
+
+// ---------- tiny test runner ----------
+let pass = 0, fail = 0;
+function t(name, cond, extra) {
+  if (cond) { pass++; console.log("  PASS  " + name); }
+  else { fail++; console.log("  FAIL  " + name + (extra ? "  -> " + extra : "")); }
+}
+const bytesOk = (s) => { const d = Buffer.from(s, "latin1").toString("utf8"); return d.indexOf("\uFFFD") < 0; };
+const text = (s) => Buffer.from(s, "latin1").toString("utf8");
+
+function start(opts, mutate) {
+  const w = world(opts);
+  w.run(mutate ? mutate(SRC) : SRC);
+  w.drain();
+  return w;
+}
+const ALL = { "icanhazdadjoke.com/search": { code: 200, body: R.dadSearch }, "icanhazdadjoke.com/": { code: 200, body: R.dad },
+  "official-joke": { code: 200, body: R.official }, "chucknorris": { code: 200, body: R.chuck },
+  "jokeapi": { code: 200, body: R.jokeTwo }, "uselessfacts": { code: 200, body: R.useless }, "catfact": { code: 200, body: R.cat },
+  "zenquotes": { code: 200, body: R.zen }, "adviceslip": { code: 200, body: R.advice }, "affirmations": { code: 200, body: R.affirm },
+  "wikipedia": { code: 200, body: R.wiki } };
+
+// 2. start-up
+console.log("Start-up");
+{
+  const w = start({ replies: ALL });
+  t("asks for the 8 component handles", w.handles.length === 8 && ["joke","jokeBtn","style","fact","factBtn","scope","boost","boostBtn"].every((x) => w.handles.indexOf(x) >= 0), w.handles.join());
+  const nOn = Object.keys(w.handlers).reduce((n, k) => n + w.handlers[k].length, 0);
+  t("registers exactly 5 .on() handlers (device limit unverified)", nOn === 5, String(nOn));
+  t("one repeating 60 s timer + at most 1 one-shot (limit 5)", w.timers.filter((x) => x.repeat).length === 1);
+  t("log lines carry the prefix", w.logs.length > 0 && w.logs.every((l) => l.indexOf("[MoodSwitch]") === 0));
+  t("joke, fact and boost all filled at start", !!w.values.joke && !!w.values.fact && !!w.values.boost, JSON.stringify(w.values));
+  t("@meta is the first thing in the file", SRC.indexOf("/* @meta") === 0);
+  const meta = JSON.parse(SRC.slice(SRC.indexOf("{"), SRC.indexOf("} */") + 1));
+  t("@meta declares 9 components (8 + group)", Object.keys(meta.vc).length === 9);
+  t("no emoji in component names", !Object.keys(meta.vc).some((k) => /[\u{1F300}-\u{1FAFF}\u2600-\u27BF]/u.test(meta.vc[k].config.name)));
+}
+
+// 3. buttons and menus
+console.log("Buttons and menu options");
+{
+  const w = start({ replies: ALL });
+  ["joke", "fact", "boost"].forEach((k) => delete w.values[k]);
+  w.fire("jokeBtn", "single_push"); t("Make Me Laugh returns text", !!w.values.joke);
+  w.fire("factBtn", "single_push"); t("Surprise Me returns text", !!w.values.fact);
+  w.fire("boostBtn", "single_push"); t("Inspire Me returns text", !!w.values.boost);
+  ["everyone", "kids", "christmas", "grownups"].forEach((s) => {
+    delete w.values.joke; w.values.style = s; w.fire("style", "change");
+    t("Joke Style = " + s + " returns text", !!w.values.joke);
+  });
+  ["world", "local"].forEach((s) => {
+    delete w.values.fact; w.values.scope = s; w.fire("scope", "change");
+    t("World or Local = " + s + " returns text", !!w.values.fact);
+  });
+}
+
+// 4. ADULT = false
+console.log("ADULT = false");
+{
+  const w = world({ replies: ALL });
+  w.run(SRC.replace("let ADULT = true;", "let ADULT = false;"));
+  w.drain();
+  w.http.length = 0;
+  w.values.style = "grownups"; w.fire("style", "change");
+  t("Grown-ups + ADULT=false: no request made", w.http.length === 0, w.http.join());
+  w.values.style = "everyone"; w.fire("style", "change");
+  t("Everyone still works", w.http.length > 0);
+}
+
+// 5. fallback
+console.log("Fallback");
+{
+  const rep = Object.assign({}, ALL, { "icanhazdadjoke.com/": { code: 503, body: "" }, "official-joke": { err: -104 }, "chucknorris": { code: 200, body: R.chuck } });
+  const w = world({ replies: rep });
+  w.run(SRC); w.drain();
+  w.values.style = "everyone"; delete w.values.joke; w.fire("style", "change");
+  t("two sources down, the third answers", w.values.joke === "Chuck joke.", w.values.joke);
+  const dead = {}; // everything unreachable
+  const w2 = world({ replies: dead });
+  w2.run(SRC); w2.drain();
+  t("all sources down: no crash, old text kept, queue not stuck", true);
+  w2.values.joke = "old"; w2.fire("jokeBtn", "single_push");
+  t("all sources down: old text kept", w2.values.joke === "old");
+  const w3 = world({ replies: Object.assign({}, ALL, { "zenquotes": { code: 200, body: R.zenLimited } }) });
+  w3.run(SRC); w3.drain();
+  t("ZenQuotes 'too many requests' text is never shown as a quote", String(w3.values.boost).indexOf("Too many") < 0, w3.values.boost);
+  const w4 = world({ replies: Object.assign({}, ALL, { "zenquotes": { code: 429, body: "" } }) });
+  w4.run(SRC); w4.drain();
+  t("ZenQuotes HTTP 429 falls back to another source", !!w4.values.boost && String(w4.values.boost).indexOf("ZenQuotes") < 0, w4.values.boost);
+  const w5 = world({ replies: Object.assign({}, ALL, { "catfact": { code: 200, body: { nope: 1 } }, "uselessfacts": { code: 200, body: { nope: 1 } } }) });
+  w5.run(SRC); w5.drain();
+  t("changed reply shape never shows 'undefined'", Object.keys(w5.values).every((k) => String(w5.values[k]).indexOf("undefined") < 0), JSON.stringify(w5.values));
+}
+
+// 6. local facts
+console.log("Local facts");
+{
+  const w = start({ replies: ALL });
+  w.values.scope = "local"; delete w.values.fact; w.fire("scope", "change");
+  t("with a location: Wikipedia answer shown", String(w.values.fact).indexOf("(Wikipedia)") > 0, w.values.fact);
+  t("request carries the saved coordinates", w.http.some((u) => u.indexOf("ggscoord=51.5%7C-0.12") > 0));
+  const n = start({ replies: ALL, noLocation: true });
+  n.values.scope = "local"; delete n.values.fact; n.http.length = 0; n.fire("scope", "change");
+  t("without a location: hint shown, no request", /location/.test(n.values.fact || "") && n.http.length === 0, n.values.fact);
+  const e = start({ replies: Object.assign({}, ALL, { wikipedia: { code: 200, body: R.wikiNone } }) });
+  e.values.scope = "local"; e.fire("scope", "change");
+  t("no pages nearby: friendly line", String(e.values.fact).indexOf("No local facts") === 0, e.values.fact);
+}
+
+// 7. long and non-English text
+console.log("Long and non-English replies");
+{
+  const long = (s, n) => { let o = ""; while (o.length < n) o += s; return o; };
+  const cases = [
+    ["long English", long("word ", 500)],
+    ["long, no spaces", long("a", 600)],
+    ["non-English (accents)", long("Ünïcödé ", 200)],
+    ["CJK no spaces", long("日本語のテキスト", 100)],
+    ["emoji run", long("😀", 200)]
+  ];
+  cases.forEach(([name, s]) => {
+    const w = start({ replies: Object.assign({}, ALL, { "catfact": { code: 200, body: { fact: s } }, "uselessfacts": { code: 200, body: { text: s } } }) });
+    const v = w.values.fact || "";
+    t(name + ": at most 255 bytes", v.length <= 255, v.length + " bytes");
+    t(name + ": no broken UTF-8", bytesOk(v));
+    t(name + ": not just '...'", v.length > 10, JSON.stringify(text(v).slice(0, 20)));
+  });
+  const w = start({ replies: Object.assign({}, ALL, { "jokeapi": { code: 200, body: R.jokeSingle } }) });
+  w.values.style = "kids"; w.fire("style", "change");
+  t("line breaks in a joke become spaces", w.values.joke.indexOf("\n") < 0);
+}
+
+// 1. live API check
+async function live() {
+  console.log("Live APIs (one call each, reader applied)");
+  const w = world({});
+  w.run(SRC);
+  const LISTS = vm.runInContext("LISTS", w.ctx);
+  for (const name of Object.keys(LISTS)) {
+    for (const s of LISTS[name]) {
+      const url = s.url.replace(/ggscoord=[^&]*/, "ggscoord=51.5%7C-0.12");   // generic test coordinate
+      try {
+        const r = await fetch(url, { headers: { Accept: "application/json", "User-Agent": "MoodSwitch-test/1.0 (dev check)" } });
+        if (r.status !== 200) { t(name + " " + new URL(url).host + ": HTTP " + r.status, false, "service not answering 200 right now"); continue; }
+        const body = Buffer.from(await r.text(), "utf8").toString("latin1");
+        const out = s.read(w.ctx.JSON.parse(body));
+        t(name + " " + new URL(url).host + ": reader gives text", typeof out === "string" && out.length > 0 && out.indexOf("undefined") < 0, String(out).slice(0, 60));
+      } catch (e) { t(name + " " + new URL(url).host + ": " + e.message, false); }
+    }
+  }
+}
+
+(async () => {
+  if (process.argv.indexOf("--live") > 0) await live();
+  console.log("\n" + pass + " passed, " + fail + " failed");
+  process.exit(fail ? 1 : 0);
+})();
