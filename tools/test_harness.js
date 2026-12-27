@@ -69,7 +69,8 @@ function world(opts) {
       }
     },
     Timer: { set(ms, repeat, cb) { w.timers.push({ ms, repeat, cb }); w.tasks.push(() => { if (!repeat) cb(); }); return w.timers.length; } },
-    Script: { getVcHandle: handle }
+    // opts.boostMissing = n: the last component does not exist yet for the first n lookups (first install on a device)
+    Script: { getVcHandle: (id) => (id === "boostBtn" && (w.vcLookups = (w.vcLookups || 0) + 1) <= (opts.boostMissing || 0)) ? undefined : handle(id) }
   };
   w.ctx = vm.createContext(sandbox);
   w.run = (src) => vm.runInContext(src, w.ctx);
@@ -112,7 +113,23 @@ console.log("Start-up");
   t("@meta is the first thing in the file", SRC.indexOf("/* @meta") === 0);
   const meta = JSON.parse(SRC.slice(SRC.indexOf("{"), SRC.indexOf("} */") + 1));
   t("@meta declares 9 components (8 + group)", Object.keys(meta.vc).length === 9);
+  // Seen on a Pro4PM (FW 2.2.2): a 1344-byte @meta lost its last roles and the group. Roles that ended before
+  // byte ~1095 were read, so keep the whole block under 1090 bytes (check again on other firmware).
+  const metaBytes = Buffer.byteLength(SRC.slice(0, SRC.indexOf("} */") + 4));
+  t("@meta block is under 1090 bytes (device reads only the first ~1100)", metaBytes < 1090, String(metaBytes));
   t("no emoji in component names", !Object.keys(meta.vc).some((k) => /[\u{1F300}-\u{1FAFF}\u2600-\u27BF]/u.test(meta.vc[k].config.name)));
+}
+
+// 2b. first install: components appear one by one after the script starts (seen on a real Pro4PM, FW 2.2.2)
+console.log("First install (components appear late)");
+{
+  const w = start({ replies: ALL, boostMissing: 3 });
+  t("waits and retries instead of crashing", w.logs.some((l) => l.indexOf("Waiting for components") >= 0));
+  const nOn = Object.keys(w.handlers).reduce((n, k) => n + w.handlers[k].length, 0);
+  t("still registers exactly 5 handlers, once", nOn === 5, String(nOn));
+  t("then fills joke, fact and boost", !!w.values.joke && !!w.values.fact && !!w.values.boost);
+  const g = start({ replies: ALL, boostMissing: 1000 });
+  t("components never appear: gives up cleanly, no handlers", g.logs.some((l) => l.indexOf("giving up") >= 0) && Object.keys(g.handlers).length === 0);
 }
 
 // 3. buttons and menus
@@ -140,10 +157,16 @@ console.log("ADULT = false");
   w.run(SRC.replace("let ADULT = true;", "let ADULT = false;"));
   w.drain();
   w.http.length = 0;
+  delete w.values.joke;
   w.values.style = "grownups"; w.fire("style", "change");
-  t("Grown-ups + ADULT=false: no request made", w.http.length === 0, w.http.join());
-  w.values.style = "everyone"; w.fire("style", "change");
+  t("Grown-ups + ADULT=false: no grown-up source called", w.http.length > 0 && !w.http.some((u) => u.indexOf("Misc,Dark") >= 0), w.http.join());
+  t("Grown-ups + ADULT=false: falls back to Everyone (joke still updates)", !!w.values.joke);
+  w.http.length = 0; w.values.style = "everyone"; w.fire("style", "change");
   t("Everyone still works", w.http.length > 0);
+  const w2 = world({ replies: ALL });
+  w2.values.style = "grownups";
+  w2.run(SRC); w2.drain();
+  t("ADULT=true: Grown-ups still uses the grown-up source", w2.http.some((u) => u.indexOf("Misc,Dark") >= 0));
 }
 
 // 5. fallback

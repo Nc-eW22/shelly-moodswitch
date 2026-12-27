@@ -1,28 +1,11 @@
-/* @meta {
-  "vc": {
-    "joke":     {"type":"text",   "config":{"name":"Punchline","persisted":false,"meta":{"ui":{"view":"label"}}}},
-    "jokeBtn":  {"type":"button", "config":{"name":"Make Me Laugh"}},
-    "style":    {"type":"enum",   "config":{"name":"Joke Style","persisted":true,"default_value":"everyone",
-                  "options":["everyone","kids","christmas","grownups"],
-                  "meta":{"ui":{"view":"dropdown","titles":{"everyone":"Everyone","kids":"Kids","christmas":"Christmas","grownups":"Grown-ups"}}}}},
-    "fact":     {"type":"text",   "config":{"name":"Did You Know?","persisted":false,"meta":{"ui":{"view":"label"}}}},
-    "factBtn":  {"type":"button", "config":{"name":"Surprise Me"}},
-    "scope":    {"type":"enum",   "config":{"name":"World or Local","persisted":true,"default_value":"world",
-                  "options":["world","local"],
-                  "meta":{"ui":{"view":"dropdown","titles":{"world":"World","local":"Local"}}}}},
-    "boost":    {"type":"text",   "config":{"name":"Daily Boost","persisted":false,"meta":{"ui":{"view":"label"}}}},
-    "boostBtn": {"type":"button", "config":{"name":"Inspire Me"}},
-    "group":    {"type":"group",  "config":{"name":"MoodSwitch"},
-                  "members":["@joke","@jokeBtn","@style","@fact","@factBtn","@scope","@boost","@boostBtn"]}
-  }
-} */
+/* @meta {"vc":{"joke":{"type":"text","config":{"name":"Punchline","meta":{"ui":{"view":"label"}}}},"jokeBtn":{"type":"button","config":{"name":"Make Me Laugh"}},"style":{"type":"enum","config":{"name":"Joke Style","persisted":true,"default_value":"everyone","options":["everyone","kids","christmas","grownups"],"meta":{"ui":{"titles":{"everyone":"Everyone","kids":"Kids","christmas":"Christmas","grownups":"Grown-ups"}}}}},"fact":{"type":"text","config":{"name":"Did You Know?","meta":{"ui":{"view":"label"}}}},"factBtn":{"type":"button","config":{"name":"Surprise Me"}},"scope":{"type":"enum","config":{"name":"World or Local","persisted":true,"default_value":"world","options":["world","local"],"meta":{"ui":{"titles":{"world":"World","local":"Local"}}}}},"boost":{"type":"text","config":{"name":"Daily Boost","meta":{"ui":{"view":"label"}}}},"boostBtn":{"type":"button","config":{"name":"Inspire Me"}},"group":{"type":"group","config":{"name":"MoodSwitch"},"members":["@joke","@jokeBtn","@style","@fact","@factBtn","@scope","@boost","@boostBtn"]}}} */
 
-// ⚡ SPARK_LABS — MoodSwitch · Jokes, facts and daily boost v1.0.1
+// ⚡ SPARK_LABS — MoodSwitch · Jokes, facts and daily boost v1.0.3
 // Status: DEV · Project: My Smart Home
 // Device: TBD (FW 2.2.0+ for the group) · Controls: 9 virtual components
 // Source: Project\scripts\moodswitch\ · Session: 2026-12-27
 
-const VERSION = "1.0.1";
+const VERSION = "1.0.3";
 const LP = "[MoodSwitch] ";
 
 // ---------- Settings ----------
@@ -102,7 +85,16 @@ if (loc && loc.lat !== null && loc.lon !== null) {
 // ---------- Components ----------
 let VC = {};
 let ROLES = ["joke", "jokeBtn", "style", "fact", "factBtn", "scope", "boost", "boostBtn"];
-for (let i = 0; i < ROLES.length; i++) VC[ROLES[i]] = Script.getVcHandle(ROLES[i]);
+
+// The app creates the @meta components one at a time after the script starts (about 2 s on a first
+// install), so a handle can be missing at first. boot() waits for all of them before it does anything.
+function haveAll() {
+  for (let i = 0; i < ROLES.length; i++) {
+    VC[ROLES[i]] = Script.getVcHandle(ROLES[i]);
+    if (!VC[ROLES[i]]) return false;
+  }
+  return true;
+}
 
 // ---------- Queue: one request at a time keeps memory low ----------
 let queue = [];
@@ -117,7 +109,10 @@ function ask(what) {
 function listFor(what) {
   if (what === "joke") {
     let style = VC.style.getValue() || "everyone";
-    if (style === "grownups" && !ADULT) return null;   // picking it does nothing
+    if (style === "grownups" && !ADULT) {              // never call grown-up sources; use Everyone instead
+      log("ADULT is false, using Everyone");
+      return "everyone";
+    }
     return style;
   }
   if (what === "fact") return VC.scope.getValue() || "world";
@@ -201,12 +196,6 @@ function onJoke() { ask("joke"); }
 function onFact() { ask("fact"); }
 function onBoost() { ask("boost"); }
 
-VC.jokeBtn.on("single_push", onJoke);
-VC.factBtn.on("single_push", onFact);
-VC.boostBtn.on("single_push", onBoost);
-VC.style.on("change", onJoke);
-VC.scope.on("change", onFact);
-
 let lastHour = new Date().getHours();
 let lastDay = new Date().getDate();
 
@@ -223,8 +212,26 @@ function tick() {
   }
 }
 
-Timer.set(60000, true, tick);
-log("v" + VERSION + " started, ADULT=" + ADULT);
-onJoke();
-onFact();
-onBoost();
+let waits = 0;
+
+function boot() {
+  if (!haveAll()) {
+    waits++;
+    if (waits > 30) { log("Components still missing after 30 s, giving up"); return; }
+    log("Waiting for components", waits);
+    Timer.set(1000, false, boot);
+    return;
+  }
+  VC.jokeBtn.on("single_push", onJoke);
+  VC.factBtn.on("single_push", onFact);
+  VC.boostBtn.on("single_push", onBoost);
+  VC.style.on("change", onJoke);
+  VC.scope.on("change", onFact);
+  Timer.set(60000, true, tick);
+  log("v" + VERSION + " started, ADULT=" + ADULT);
+  onJoke();
+  onFact();
+  onBoost();
+}
+
+boot();
