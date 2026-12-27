@@ -56,7 +56,24 @@ function world(opts) {
     JSON: { parse: (s) => toBytes(JSON.parse(Buffer.from(s, "latin1").toString("utf8"))) },
     Shelly: {
       getComponentConfig: () => ({ location: opts.noLocation ? { lat: null, lon: null } : { lat: 51.5, lon: -0.12 } }),
+      getCurrentScriptId: () => 2,
       call(method, args, cb, ud) {
+        if (method === "Shelly.GetComponents") {   // the components @meta created, owned by script:2
+          const types = { joke: "text", jokeBtn: "button", style: "enum", fact: "text", factBtn: "button", scope: "enum", boost: "text", boostBtn: "button" };
+          const n = { text: 200, button: 200, enum: 200 };
+          const comps = w.handles.filter((h, i, a) => a.indexOf(h) === i).map((role) => {
+            const ty = types[role], id = n[ty]++;
+            return { key: ty + ":" + id, attrs: { owner: "script:2", role }, config: { id, name: role } };
+          });
+          if (opts.groupExists) comps.push({ key: "group:200", attrs: { owner: "script:2", role: "group" }, config: { id: 200, name: "MoodSwitch" } });
+          w.tasks.push(() => cb({ components: comps }, 0, "", ud));
+          return;
+        }
+        if (method === "Virtual.Add" || method === "Group.Set") {
+          (w.rpc = w.rpc || []).push([method, args]);
+          w.tasks.push(() => cb(method === "Virtual.Add" ? { id: 200 } : null, opts.groupFail ? -1 : 0, "", ud));
+          return;
+        }
         if (method !== "HTTP.Request") throw new Error("unexpected call " + method);
         w.http.push(args.url);
         let hit = null;
@@ -130,6 +147,21 @@ console.log("First install (components appear late)");
   t("then fills joke, fact and boost", !!w.values.joke && !!w.values.fact && !!w.values.boost);
   const g = start({ replies: ALL, boostMissing: 1000 });
   t("components never appear: gives up cleanly, no handlers", g.logs.some((l) => l.indexOf("giving up") >= 0) && Object.keys(g.handlers).length === 0);
+}
+
+// 2c. group (the Pro 4PM on FW 2.2.2 ignores the group declared in @meta)
+console.log("Group");
+{
+  const ROLES = ["joke", "jokeBtn", "style", "fact", "factBtn", "scope", "boost", "boostBtn"];
+  const w = start({ replies: ALL });
+  const add = (w.rpc || []).filter((c) => c[0] === "Virtual.Add"), set = (w.rpc || []).filter((c) => c[0] === "Group.Set");
+  t("group missing: creates one named MoodSwitch", add.length === 1 && add[0][1].type === "group" && add[0][1].config.name === "MoodSwitch");
+  t("sets all 8 members in role order", set.length === 1 && set[0][1].value.length === 8 && set[0][1].value.join() === "text:200,button:200,enum:200,text:201,button:201,enum:201,text:202,button:202", set[0] && set[0][1].value.join());
+  const g = start({ replies: ALL, groupExists: true });
+  t("group already there (made by @meta): not created twice, members refreshed",
+    (g.rpc || []).filter((c) => c[0] === "Virtual.Add").length === 0 && (g.rpc || []).filter((c) => c[0] === "Group.Set").length === 1);
+  const f = start({ replies: ALL, groupFail: true });
+  t("group calls fail: script keeps working", !!f.values.joke && f.logs.some((l) => /Group (create|\.Set) failed/.test(l)));
 }
 
 // 3. buttons and menus

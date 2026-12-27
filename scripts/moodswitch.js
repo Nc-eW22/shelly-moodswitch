@@ -1,11 +1,11 @@
 /* @meta {"vc":{"joke":{"type":"text","config":{"name":"Punchline","meta":{"ui":{"view":"label"}}}},"jokeBtn":{"type":"button","config":{"name":"Make Me Laugh"}},"style":{"type":"enum","config":{"name":"Joke Style","persisted":true,"default_value":"everyone","options":["everyone","kids","christmas","grownups"],"meta":{"ui":{"titles":{"everyone":"Everyone","kids":"Kids","christmas":"Christmas","grownups":"Grown-ups"}}}}},"fact":{"type":"text","config":{"name":"Did You Know?","meta":{"ui":{"view":"label"}}}},"factBtn":{"type":"button","config":{"name":"Surprise Me"}},"scope":{"type":"enum","config":{"name":"World or Local","persisted":true,"default_value":"world","options":["world","local"],"meta":{"ui":{"titles":{"world":"World","local":"Local"}}}}},"boost":{"type":"text","config":{"name":"Daily Boost","meta":{"ui":{"view":"label"}}}},"boostBtn":{"type":"button","config":{"name":"Inspire Me"}},"group":{"type":"group","config":{"name":"MoodSwitch"},"members":["@joke","@jokeBtn","@style","@fact","@factBtn","@scope","@boost","@boostBtn"]}}} */
 
-// ⚡ SPARK_LABS — MoodSwitch · Jokes, facts and daily boost v1.0.3
+// ⚡ SPARK_LABS — MoodSwitch · Jokes, facts and daily boost v1.0.4
 // Status: DEV · Project: My Smart Home
 // Device: TBD (FW 2.2.0+ for the group) · Controls: 9 virtual components
 // Source: Project\scripts\moodswitch\ · Session: 2026-12-27
 
-const VERSION = "1.0.3";
+const VERSION = "1.0.4";
 const LP = "[MoodSwitch] ";
 
 // ---------- Settings ----------
@@ -94,6 +94,48 @@ function haveAll() {
     if (!VC[ROLES[i]]) return false;
   }
   return true;
+}
+
+// ---------- Group ----------
+// @meta declares the group too, but some firmware (seen on a Pro 4PM, 2.2.2) does not create it.
+// So at start: find the group by name, create it if missing, and set its members in a fixed order.
+let GROUP_NAME = "MoodSwitch";
+
+function memberKeys(comps) {
+  let keys = [];
+  let me = "script:" + Shelly.getCurrentScriptId();
+  for (let r = 0; r < ROLES.length; r++) {
+    for (let i = 0; i < comps.length; i++) {
+      let a = comps[i].attrs;
+      if (a && a.owner === me && a.role === ROLES[r]) keys.push(comps[i].key);
+    }
+  }
+  return keys;
+}
+
+function setMembers(id, keys) {
+  Shelly.call("Group.Set", { id: id, value: keys }, function (res, err) {
+    if (err === 0) log("Group ready, id", id); else log("Group.Set failed", err);
+  });
+}
+
+function ensureGroup() {
+  Shelly.call("Shelly.GetComponents", { dynamic_only: true, include: ["config"] }, function (res, err) {
+    if (err !== 0 || !res || !res.components) { log("Group check failed", err); return; }
+    let comps = res.components;
+    let keys = memberKeys(comps);
+    if (keys.length !== ROLES.length) { log("Group: members missing", keys.length); return; }
+    for (let i = 0; i < comps.length; i++) {
+      if (comps[i].key.slice(0, 6) === "group:" && comps[i].config && comps[i].config.name === GROUP_NAME) {
+        setMembers(comps[i].config.id, keys);
+        return;
+      }
+    }
+    Shelly.call("Virtual.Add", { type: "group", config: { name: GROUP_NAME } }, function (r, e) {
+      if (e !== 0 || !r) { log("Group create failed", e); return; }
+      setMembers(r.id, keys);
+    });
+  });
 }
 
 // ---------- Queue: one request at a time keeps memory low ----------
@@ -229,6 +271,7 @@ function boot() {
   VC.scope.on("change", onFact);
   Timer.set(60000, true, tick);
   log("v" + VERSION + " started, ADULT=" + ADULT);
+  ensureGroup();
   onJoke();
   onFact();
   onBoost();

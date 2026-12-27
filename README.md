@@ -2,7 +2,7 @@
 
 A Shelly script for a quick pick-me-up: jokes, facts and a daily boost, shown in its own room in the Shelly app.
 
-> **Status: under development (v1.0.2).** The script passes its PC tests (see `tools/test_harness.js`) but has **not yet run on a
+> **Status: under development (v1.0.4).** The script passes its PC tests (see `tools/test_harness.js`) but has **not yet run on a
 > real Shelly**. Treat it as a preview until the device tests in `TESTS.md` are filled in.
 
 ![MoodSwitch room picture (artwork)](docs/moodswitch-room.jpg)
@@ -36,8 +36,8 @@ Schedule: a new joke every hour, a new fact and boost each morning (from `MORNIN
 3. Set `ADULT` (see below), save and start. Enable "run on startup".
 4. In the Shelly app make a room called MoodSwitch, add the group and upload the icons and room picture by hand.
 
-## Known issues (v1.0.3)
-- On the one device tried so far (Pro 4PM, firmware 2.2.2) the 8 components are created but **the MoodSwitch group is not**; add the group in the app by hand if yours does not appear. Cause not yet found.
+## Known issues (v1.0.4)
+- On the one device tried so far (Pro 4PM, firmware 2.2.2) the firmware **ignores the group declared in @meta**, so the script creates the group itself at start (and refreshes its members every start). If a firmware does create it from @meta, the script finds it by name and only sets its members. The group is not owned by the script: deleting the script leaves an empty MoodSwitch group to delete by hand.
 - The first start takes a few seconds while the app creates the components; the script waits for them (the log says "Waiting for components").
 - Keep the `@meta` comment under about 1090 bytes: the device ignored roles past about 1100 bytes.
 
