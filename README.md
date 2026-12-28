@@ -2,8 +2,8 @@
 
 A Shelly script for a quick pick-me-up: jokes, facts and a daily boost, shown in its own room in the Shelly app.
 
-> **Status: under development (v1.0.4).** The script passes its PC tests (see `tools/test_harness.js`) but has **not yet run on a
-> real Shelly**. Treat it as a preview until the device tests in `TESTS.md` are filled in.
+> **Status: preview (v1.1.0).** Tested on one Pro 4PM (firmware 2.2.2) and in a PC mock (`tools/test_harness.js`).
+> What is and is not tested is listed in `TESTS.md`. Not yet checked: a 24 h run, and how long or accented text looks in every app.
 
 ![MoodSwitch room picture (artwork)](docs/moodswitch-room.jpg)
 
@@ -34,12 +34,14 @@ Schedule: a new joke every hour, a new fact and boost each morning (from `MORNIN
 1. On the device, open **Scripts** and create a new script.
 2. Paste all of `scripts/moodswitch.js`. The `@meta` comment must stay the first thing in the file.
 3. Set `ADULT` (see below), save and start. Enable "run on startup".
-4. In the Shelly app make a room called MoodSwitch, add the group and upload the icons and room picture by hand.
+4. In the Shelly app make a room called MoodSwitch, add the group. The icons set themselves; upload the room picture by hand.
 
-## Known issues (v1.0.4)
+## Known issues (v1.1.0)
 - On the one device tried so far (Pro 4PM, firmware 2.2.2) the firmware **ignores the group declared in @meta**, so the script creates the group itself at start (and refreshes its members every start). If a firmware does create it from @meta, the script finds it by name and only sets its members. The group is not owned by the script: deleting the script leaves an empty MoodSwitch group to delete by hand.
 - The first start takes a few seconds while the app creates the components; the script waits for them (the log says "Waiting for components").
-- Keep the `@meta` comment under about 1090 bytes: the device ignored roles past about 1100 bytes.
+- Keep the `@meta` comment under about 1 KB: the device silently ignores roles past about 1100 bytes (the Santa tracker found the same). That is why the icon links are set by the script and not in `@meta`.
+- The device lists components 8 at a time, so the script reads every page when it looks for its group.
+- mJS has no `Array.concat` and some other methods; `tools/test_harness.js` checks the script does not use them.
 
 ## Settings (top of the code)
 | Setting | Default | Meaning |
@@ -50,7 +52,9 @@ Schedule: a new joke every hour, a new fact and boost each morning (from `MORNIN
 
 With children using the app, set `ADULT = false`.
 
-## Icons (upload by hand in the app)
+## Icons
+The script sets each component's icon at start from `ICON_URL` (top of the code), which points at the files below in this repo, so the device needs internet access to GitHub and the app loads them from there. Set `ICONS = false` to leave icons alone, or change `ICON_URL` to host your own copies. The icons are about 50 KB each at 256 px; if they are slow in the app they can be shrunk.
+
 | File | Component |
 |---|---|
 | `icons/00-moodswitch-group.png` | MoodSwitch group |

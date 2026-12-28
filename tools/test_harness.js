@@ -33,14 +33,20 @@ const R = {
 // ---------- mock Shelly world ----------
 function world(opts) {
   opts = opts || {};
-  const w = { logs: [], http: [], values: {}, handlers: {}, timers: [], tasks: [], handles: [] };
+  const w = { logs: [], http: [], values: {}, handlers: {}, timers: [], tasks: [], handles: [], cfg: {} };
   const replies = opts.replies || {};   // url substring -> {code, body} | {err}
   function handle(id) {
     w.handles.push(id);
     return {
       getValue() { return w.values[id]; },
       setValue(v) { w.values[id] = v; },
-      on(ev, cb) { (w.handlers[id] = w.handlers[id] || []).push([ev, cb]); }
+      on(ev, cb) { (w.handlers[id] = w.handlers[id] || []).push([ev, cb]); },
+      // config as @meta leaves it: a view and titles, no icon yet (opts.iconSet = icon already there, opts.cfgFail = throws)
+      getConfig() {
+        if (opts.cfgFail) throw new Error("config failed");
+        return w.cfg[id] || (w.cfg[id] = { name: id, meta: { ui: { view: "label", titles: { a: "A" } } } });
+      },
+      setConfig(c) { (w.cfgSets = w.cfgSets || []).push([id, c]); w.cfg[id] = Object.assign({}, w.cfg[id], c); }
     };
   }
   // mJS strings are bytes: parse JSON, then turn every string into a "binary" (one char = one byte) string
@@ -66,12 +72,13 @@ function world(opts) {
             return { key: ty + ":" + id, attrs: { owner: "script:2", role }, config: { id, name: role } };
           });
           if (opts.groupExists) comps.push({ key: "group:200", attrs: { owner: "script:2", role: "group" }, config: { id: 200, name: "MoodSwitch" } });
-          w.tasks.push(() => cb({ components: comps }, 0, "", ud));
+          const off = (args && args.offset) || 0, size = opts.pageSize || 1000;   // pageSize 8 = what the device does with config
+          w.tasks.push(() => cb({ components: comps.slice(off, off + size), total: comps.length, offset: off }, 0, "", ud));
           return;
         }
-        if (method === "Virtual.Add" || method === "Group.Set") {
+        if (method === "Virtual.Add" || method === "Group.Set" || method === "Group.SetConfig") {
           (w.rpc = w.rpc || []).push([method, args]);
-          w.tasks.push(() => cb(method === "Virtual.Add" ? { id: 200 } : null, opts.groupFail ? -1 : 0, "", ud));
+          w.tasks.push(() => cb(method === "Virtual.Add" ? { id: 200 } : null, opts.groupFail && method !== "Group.SetConfig" ? -1 : 0, "", ud));
           return;
         }
         if (method !== "HTTP.Request") throw new Error("unexpected call " + method);
@@ -160,8 +167,34 @@ console.log("Group");
   const g = start({ replies: ALL, groupExists: true });
   t("group already there (made by @meta): not created twice, members refreshed",
     (g.rpc || []).filter((c) => c[0] === "Virtual.Add").length === 0 && (g.rpc || []).filter((c) => c[0] === "Group.Set").length === 1);
+  const pg = start({ replies: ALL, pageSize: 8, groupExists: true });
+  t("device lists 8 components per page: all pages read, members all 8", (pg.rpc || []).filter((c) => c[0] === "Group.Set").length === 1 && (pg.rpc || []).filter((c) => c[0] === "Group.Set")[0][1].value.length === 8);
   const f = start({ replies: ALL, groupFail: true });
   t("group calls fail: script keeps working", !!f.values.joke && f.logs.some((l) => /Group (create|\.Set) failed/.test(l)));
+}
+
+// 2c2. methods this firmware's mJS does not have (v1.1.0 crashed on the device with Array concat; a mock cannot catch that)
+console.log("mJS limits");
+{
+  const code = SRC.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+  const bad = [".concat(", ".includes(", ".find(", ".findIndex(", ".flat(", ".fill(", ".startsWith(", ".endsWith(", ".padStart(", ".repeat(", "Object.entries(", "Object.assign(", "=>", "`"].filter((b) => code.indexOf(b) >= 0);
+  t("no methods or syntax known to be missing in mJS", bad.length === 0, bad.join(" "));
+}
+// 2d. icons (set by the script because @meta is too small for a link per component)
+console.log("Icons");
+{
+  const w = start({ replies: ALL });
+  const sets = w.cfgSets || [];
+  t("8 components get an icon link", sets.length === 8 && sets.every((s) => /^https:\/\/raw\.githubusercontent\.com\/.+\/icons\/0[1-8]-.+\.png$/.test(s[1].meta.ui.icon)), String(sets.length));
+  t("icons are all different", new Set(sets.map((s) => s[1].meta.ui.icon)).size === 8);
+  t("view and titles from @meta are kept", sets.every((s) => s[1].meta.ui.view === "label" && s[1].meta.ui.titles.a === "A"));
+  const gi = (w.rpc || []).filter((c) => c[0] === "Group.SetConfig");
+  t("group gets its icon", gi.length === 1 && /00-moodswitch-group\.png$/.test(gi[0][1].config.meta.ui.icon));
+  t("each meta stays small (under 512 bytes)", sets.every((s) => JSON.stringify(s[1].meta).length < 512));
+  const off = start({ replies: ALL }, (s) => s.replace("let ICONS = true;", "let ICONS = false;"));
+  t("ICONS = false: nothing is changed", (off.cfgSets || []).length === 0 && !(off.rpc || []).some((c) => c[0] === "Group.SetConfig"));
+  const bad = start({ replies: ALL, cfgFail: true });
+  t("config call throws: script keeps working", !!bad.values.joke && bad.logs.some((l) => /Icon failed/.test(l)));
 }
 
 // 3. buttons and menus

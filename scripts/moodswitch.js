@@ -1,17 +1,19 @@
 /* @meta {"vc":{"joke":{"type":"text","config":{"name":"Punchline","meta":{"ui":{"view":"label"}}}},"jokeBtn":{"type":"button","config":{"name":"Make Me Laugh"}},"style":{"type":"enum","config":{"name":"Joke Style","persisted":true,"default_value":"everyone","options":["everyone","kids","christmas","grownups"],"meta":{"ui":{"titles":{"everyone":"Everyone","kids":"Kids","christmas":"Christmas","grownups":"Grown-ups"}}}}},"fact":{"type":"text","config":{"name":"Did You Know?","meta":{"ui":{"view":"label"}}}},"factBtn":{"type":"button","config":{"name":"Surprise Me"}},"scope":{"type":"enum","config":{"name":"World or Local","persisted":true,"default_value":"world","options":["world","local"],"meta":{"ui":{"titles":{"world":"World","local":"Local"}}}}},"boost":{"type":"text","config":{"name":"Daily Boost","meta":{"ui":{"view":"label"}}}},"boostBtn":{"type":"button","config":{"name":"Inspire Me"}},"group":{"type":"group","config":{"name":"MoodSwitch"},"members":["@joke","@jokeBtn","@style","@fact","@factBtn","@scope","@boost","@boostBtn"]}}} */
 
-// ⚡ SPARK_LABS — MoodSwitch · Jokes, facts and daily boost v1.0.4
+// ⚡ SPARK_LABS — MoodSwitch · Jokes, facts and daily boost v1.1.0
 // Status: DEV · Project: My Smart Home
 // Device: TBD (FW 2.2.0+ for the group) · Controls: 9 virtual components
 // Source: Project\scripts\moodswitch\ · Session: 2026-12-27
 
-const VERSION = "1.0.4";
+const VERSION = "1.1.0";
 const LP = "[MoodSwitch] ";
 
 // ---------- Settings ----------
 let ADULT = true;       // false = grown-up sources are never called
 let MORNING_HOUR = 7;   // new fact and boost once a day, from this hour
 let MAX_LEN = 240;      // trim long replies (text component limit is 255 bytes)
+let ICONS = true;       // false = do not set component icons
+let ICON_URL = "https://raw.githubusercontent.com/Nc-eW22/shelly-moodswitch/main/icons/";
 
 function log(a, b, c) { console.log(LP + a, b === undefined ? "" : b, c === undefined ? "" : c); }
 
@@ -96,6 +98,32 @@ function haveAll() {
   return true;
 }
 
+// ---------- Icons ----------
+// Icons are set here, not in @meta: the device only reads about 1 KB of @meta, and a link per component does not fit.
+let ICON_FILE = {
+  group: "00-moodswitch-group", joke: "01-punchline", jokeBtn: "02-make-me-laugh", style: "03-joke-style",
+  fact: "04-did-you-know", factBtn: "05-surprise-me", scope: "06-world-or-local", boost: "07-daily-boost",
+  boostBtn: "08-inspire-me"
+};
+
+function iconUrl(role) { return ICON_URL + ICON_FILE[role] + ".png"; }
+
+// Keep the settings @meta already made (view, titles) and add only the icon. Skipped when already set.
+function setIcon(role) {
+  try {
+    let h = VC[role];
+    let c = h.getConfig();
+    let m = c && c.meta ? c.meta : {};
+    let ui = m.ui ? m.ui : {};
+    if (ui.icon === iconUrl(role)) return;
+    ui.icon = iconUrl(role);
+    m.ui = ui;
+    h.setConfig({ meta: m });
+  } catch (e) {
+    log("Icon failed:", role, e.message);
+  }
+}
+
 // ---------- Group ----------
 // @meta declares the group too, but some firmware (seen on a Pro 4PM, 2.2.2) does not create it.
 // So at start: find the group by name, create it if missing, and set its members in a fixed order.
@@ -116,28 +144,46 @@ function memberKeys(comps) {
 function setMembers(id, keys) {
   Shelly.call("Group.Set", { id: id, value: keys }, function (res, err) {
     if (err === 0) log("Group ready, id", id); else log("Group.Set failed", err);
-  });
-}
-
-function ensureGroup() {
-  Shelly.call("Shelly.GetComponents", { dynamic_only: true, include: ["config"] }, function (res, err) {
-    if (err !== 0 || !res || !res.components) { log("Group check failed", err); return; }
-    let comps = res.components;
-    let keys = memberKeys(comps);
-    if (keys.length !== ROLES.length) { log("Group: members missing", keys.length); return; }
-    for (let i = 0; i < comps.length; i++) {
-      if (comps[i].key.slice(0, 6) === "group:" && comps[i].config && comps[i].config.name === GROUP_NAME) {
-        setMembers(comps[i].config.id, keys);
-        return;
-      }
-    }
-    Shelly.call("Virtual.Add", { type: "group", config: { name: GROUP_NAME } }, function (r, e) {
-      if (e !== 0 || !r) { log("Group create failed", e); return; }
-      setMembers(r.id, keys);
+    if (ICONS) Shelly.call("Group.SetConfig", { id: id, config: { meta: { ui: { icon: iconUrl("group") } } } }, function (r, e) {
+      if (e !== 0) log("Group icon failed", e);
     });
   });
 }
 
+let groupTries = 0;
+
+// The device lists components a page at a time (8 with config), so read every page before looking for the group.
+function ensureGroup() { listPage(0, []); }
+
+function listPage(offset, got) {
+  Shelly.call("Shelly.GetComponents", { dynamic_only: true, include: ["config"], offset: offset }, function (res, err) {
+    if (err !== 0 || !res || !res.components) { log("Group check failed", err); return; }
+    for (let i = 0; i < res.components.length; i++) got.push(res.components[i]);   // mJS has no concat
+    let next = offset + res.components.length;
+    if (res.components.length > 0 && next < res.total) { listPage(next, got); return; }
+    findGroup(got);
+  });
+}
+
+function findGroup(comps) {
+  let keys = memberKeys(comps);
+  if (keys.length !== ROLES.length) {   // the device may still be updating the components: try again shortly
+    groupTries++;
+    log("Group: members missing", keys.length);
+    if (groupTries < 5) Timer.set(2000, false, ensureGroup);
+    return;
+  }
+  for (let i = 0; i < comps.length; i++) {
+    if (comps[i].key.slice(0, 6) === "group:" && comps[i].config && comps[i].config.name === GROUP_NAME) {
+      setMembers(comps[i].config.id, keys);
+      return;
+    }
+  }
+  Shelly.call("Virtual.Add", { type: "group", config: { name: GROUP_NAME } }, function (r, e) {
+    if (e !== 0 || !r) { log("Group create failed", e); return; }
+    setMembers(r.id, keys);
+  });
+}
 // ---------- Queue: one request at a time keeps memory low ----------
 let queue = [];
 let busy = false;
@@ -269,9 +315,10 @@ function boot() {
   VC.boostBtn.on("single_push", onBoost);
   VC.style.on("change", onJoke);
   VC.scope.on("change", onFact);
+  if (ICONS) for (let i = 0; i < ROLES.length; i++) setIcon(ROLES[i]);
   Timer.set(60000, true, tick);
   log("v" + VERSION + " started, ADULT=" + ADULT);
-  ensureGroup();
+  Timer.set(2000, false, ensureGroup);
   onJoke();
   onFact();
   onBoost();

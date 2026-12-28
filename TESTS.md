@@ -1,7 +1,7 @@
 # MoodSwitch: TESTS
 
 First device run 2026-12-27 on a Pro 4PM (FW 2.2.2), script v1.0.4. Test one function at a time, then one combined run.
-"PC" = `tools/test_harness.js` (mock of the Shelly script API, run 2026-12-27 on script v1.0.4: 56 passed, 0 failed offline).
+"PC" = `tools/test_harness.js` (mock of the Shelly script API, run 2026-12-27 on script v1.1.0: 65 passed, 0 failed offline).
 A mock cannot prove memory, TLS, event limits or how the app shows text. Those stay NOT TESTED until a device run.
 
 | # | Test | Result |
@@ -22,3 +22,8 @@ A mock cannot prove memory, TLS, event limits or how the app shows text. Those s
 
 - **Device log:** HTTPS to all tried hosts works from the Pro 4PM. The log shows a start line and one Fetching line per request. No reboot or offline happened when the script started (uptime unbroken).
 - **Not tested on device:** the app view of long and non-English text, tapping the buttons in the Shelly app, the room and icons.
+
+## v1.1.0 (2026-12-28): icons set by the script
+- PC: icon link per component with view and titles kept, group icon, ICONS = false, failing config call, group check reads all pages, no mJS-missing methods (65 passed).
+- Device (Pro 4PM, FW 2.2.2): all 8 components and the group show the icon link in their config after start; group has 8 members; script memory about 8.3 KB of 25.2 KB. A first deploy crashed (Array concat does not exist in mJS) and another showed the group check missed the 9th component because the device lists 8 per page; both fixed and covered by tests.
+- **Not tested:** whether the Shelly app shows the icons (256 px, about 50 KB each).
